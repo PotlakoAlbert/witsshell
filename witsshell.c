@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -6,20 +7,40 @@
 #include <string.h>
 #include <assert.h>
 #include <fcntl.h>
+#ifndef STDERR_FILENO
+#define STDERR_FILENO 2
+#endif
+
+#define MAX_TOKENS 100
+#define MAX_PATH_LEN 1024
+
+// Shell-maintained path list (initially /bin only)
+char *shell_paths[100] = { "/bin", NULL };
+int shell_paths_count = 1;
+
+char error_message[30] = "An error has occurred\n";
+void print_error() {
+	write(STDERR_FILENO, error_message, strlen(error_message));
+}
+
 
 // Built-in: exit
-void builtin_exit() {
+void builtin_exit(char **tokens, int token_count) {
+	if (token_count != 1) {
+		print_error();
+		return;
+	}
 	exit(0);
 }
 
 // Built-in: cd <dir>
 void builtin_cd(char **tokens, int token_count) {
 	if (token_count != 2) {
-		fprintf(stderr, "cd: expected 1 argument\n");
+		print_error();
 		return;
 	}
 	if (chdir(tokens[1]) != 0) {
-		perror("cd");
+		print_error();
 	}
 }
 
@@ -38,24 +59,18 @@ void builtin_path(char **tokens, int token_count) {
 // Stubs for other built-in commands (Linux shell built-ins)
 void builtin_pwd() { char cwd[1024]; if (getcwd(cwd, sizeof(cwd))) printf("%s\n", cwd); else perror("pwd"); }
 void builtin_clear() { printf("\033[H\033[J"); }
-void builtin_export(char **tokens, int token_count) { if (token_count == 2) putenv(tokens[1]); else fprintf(stderr, "export: expected VAR=VALUE\n"); }
-void builtin_unset(char **tokens, int token_count) { if (token_count == 2) unsetenv(tokens[1]); else fprintf(stderr, "unset: expected VAR\n"); }
+void builtin_export(char **tokens, int token_count) { if (token_count == 2) putenv(tokens[1]); else print_error(); }
+void builtin_unset(char **tokens, int token_count) { if (token_count == 2) unsetenv(tokens[1]); else print_error(); }
 void builtin_alias() { printf("alias: not implemented\n"); }
 void builtin_unalias() { printf("unalias: not implemented\n"); }
 void builtin_type() { printf("type: not implemented\n"); }
 void builtin_help() { printf("help: not implemented\n"); }
 
+// Helper: Search for executable in shell-maintained PATHS
 
 
 
 
-#define MAX_TOKENS 100
-#define MAX_PATH_LEN 1024
-
-
-// Shell-maintained path list (initially /bin only)
-char *shell_paths[100] = { "/bin", NULL };
-int shell_paths_count = 1;
 
 // Helper: Search for executable in shell-maintained PATHS
 char *resolve_path(const char *command) {
@@ -86,28 +101,57 @@ int main(int MainArgc, char *MainArgv[]){
 	size_t len = 0; // Buffer size
 	ssize_t read;  // Number of characters read
 
-	printf("witsshell> ");
+	if (MainArgc != 1 && MainArgc != 2) {
+		print_error();
+		exit(1);
+	}
+
+	if (MainArgc == 2) {
+		FILE *file = fopen(MainArgv[1], "r");
+		if (file == NULL) {
+			print_error();
+			exit(1);
+		}
+		fclose(file); // We'll reopen it below as in the original code
+	}
 
 	if (MainArgc == 1) {
+		printf("witsshell> ");
 		while (true) {
 			read = getline(&input, &len, stdin);
 			if (read != -1) {
-				char *line = strdup(input);
-				char *token;
-				char *tokens[MAX_TOKENS];
-				int token_count = 0;
-				while ((token = strsep(&line, " \t\n")) != NULL) {
-					if (*token == '\0') continue;
-					tokens[token_count++] = token;
-				}
-				tokens[token_count] = NULL;
+				char *input_line = strdup(input);
+				char *saveptr = NULL;
+				char *cmd = strtok_r(input_line, "&", &saveptr);
+				pid_t pids[100];
+				int pid_count = 0;
+				while (cmd) {
+					// Remove leading/trailing whitespace
+					while (*cmd == ' ' || *cmd == '\t' || *cmd == '\n') cmd++;
+					char *end = cmd + strlen(cmd) - 1;
+					while (end > cmd && (*end == ' ' || *end == '\t' || *end == '\n')) *end-- = '\0';
+					if (*cmd == '\0') { cmd = strtok_r(NULL, "&", &saveptr); continue; }
+
+					char *line = strdup(cmd);
+					char *token;
+					char *tokens[MAX_TOKENS];
+					int token_count = 0;
+					while ((token = strsep(&line, " \t\n")) != NULL) {
+						if (*token == '\0') continue;
+						tokens[token_count++] = token;
+					}
+					tokens[token_count] = NULL;
 
 					if (token_count > 0) {
-						// Built-in command check
+						// Built-in command check (only run in main process, not parallelized)
 						if (strcmp(tokens[0], "exit") == 0) {
-							free(line);
-							free(input);
-							builtin_exit();
+							builtin_exit(tokens, token_count);
+							if (token_count == 1) {
+								free(line);
+								free(input_line);
+								free(input);
+								exit(0);
+							}
 						} else if (strcmp(tokens[0], "cd") == 0) {
 							builtin_cd(tokens, token_count);
 						} else if (strcmp(tokens[0], "path") == 0) {
@@ -139,14 +183,14 @@ int main(int MainArgc, char *MainArgv[]){
 							}
 							char *outfile = NULL;
 							if (redirect_idx != -1) {
-								// Must be exactly one > and one filename
 								if (redirect_idx != token_count - 2) {
-									fprintf(stderr, "Redirection syntax error\n");
+									print_error();
 									free(line);
+									cmd = strtok_r(NULL, "&", &saveptr);
 									continue;
 								}
 								outfile = tokens[redirect_idx + 1];
-								tokens[redirect_idx] = NULL; // Truncate argv for execv
+								tokens[redirect_idx] = NULL;
 							}
 							char *resolved = resolve_path(tokens[0]);
 							if (resolved) {
@@ -155,7 +199,7 @@ int main(int MainArgc, char *MainArgv[]){
 									if (outfile) {
 										int fd = open(outfile, O_CREAT|O_TRUNC|O_WRONLY, 0666);
 										if (fd < 0) {
-											perror("open");
+											print_error();
 											_exit(1);
 										}
 										dup2(fd, STDOUT_FILENO);
@@ -163,30 +207,37 @@ int main(int MainArgc, char *MainArgv[]){
 										close(fd);
 									}
 									execv(resolved, tokens);
-									perror("execv");
+									print_error();
 									_exit(1);
 								} else if (pid > 0) {
-									int status;
-									waitpid(pid, &status, 0);
+									pids[pid_count++] = pid;
 								} else {
-									perror("fork");
+									print_error();
 								}
 								free(resolved);
 							} else {
-								fprintf(stderr, "%s: command not found\n", tokens[0]);
+								print_error();
 							}
 						}
 					}
 					free(line);
+					cmd = strtok_r(NULL, "&", &saveptr);
+				}
+				// Wait for all children
+				for (int i = 0; i < pid_count; i++) {
+					waitpid(pids[i], NULL, 0);
+				}
+				free(input_line);
+				printf("witsshell> ");
 			}
 		}
-    }
+	}
 	else if (MainArgc == 2) {
 		// Batch mode
 		FILE *file = fopen(MainArgv[1], "r");
 		if (file == NULL) {
-			perror("Error opening file");
-			return EXIT_FAILURE;
+			print_error();
+			exit(1);
 		}
 		while ((read = getline(&input, &len, file)) != -1) {
 			char *line = strdup(input);
@@ -199,82 +250,84 @@ int main(int MainArgc, char *MainArgv[]){
 			}
 			tokens[token_count] = NULL;
 
-				if (token_count > 0) {
-					// Built-in command check
-					if (strcmp(tokens[0], "exit") == 0) {
+			if (token_count > 0) {
+				// Built-in command check
+				if (strcmp(tokens[0], "exit") == 0) {
+					builtin_exit(tokens, token_count);
+					if (token_count == 1) {
 						free(line);
 						free(input);
-						builtin_exit();
-					} else if (strcmp(tokens[0], "cd") == 0) {
-						builtin_cd(tokens, token_count);
-					} else if (strcmp(tokens[0], "path") == 0) {
-						builtin_path(tokens, token_count);
-					} else if (strcmp(tokens[0], "pwd") == 0) {
-						builtin_pwd();
-					} else if (strcmp(tokens[0], "clear") == 0) {
-						builtin_clear();
-					} else if (strcmp(tokens[0], "export") == 0) {
-						builtin_export(tokens, token_count);
-					} else if (strcmp(tokens[0], "unset") == 0) {
-						builtin_unset(tokens, token_count);
-					} else if (strcmp(tokens[0], "alias") == 0) {
-						builtin_alias();
-					} else if (strcmp(tokens[0], "unalias") == 0) {
-						builtin_unalias();
-					} else if (strcmp(tokens[0], "type") == 0) {
-						builtin_type();
-					} else if (strcmp(tokens[0], "help") == 0) {
-						builtin_help();
-					} else {
-						// Redirection support
-						int redirect_idx = -1;
-						for (int i = 0; i < token_count; i++) {
-							if (strcmp(tokens[i], ">") == 0) {
-								redirect_idx = i;
-								break;
-							}
-						}
-						char *outfile = NULL;
-						if (redirect_idx != -1) {
-							// Must be exactly one > and one filename
-							if (redirect_idx != token_count - 2) {
-								fprintf(stderr, "Redirection syntax error\n");
-								free(line);
-								continue;
-							}
-							outfile = tokens[redirect_idx + 1];
-							tokens[redirect_idx] = NULL; // Truncate argv for execv
-						}
-						char *resolved = resolve_path(tokens[0]);
-						if (resolved) {
-							pid_t pid = fork();
-							if (pid == 0) {
-								if (outfile) {
-									int fd = open(outfile, O_CREAT|O_TRUNC|O_WRONLY, 0666);
-									if (fd < 0) {
-										perror("open");
-										_exit(1);
-									}
-									dup2(fd, STDOUT_FILENO);
-									dup2(fd, STDERR_FILENO);
-									close(fd);
-								}
-								execv(resolved, tokens);
-								perror("execv");
-								_exit(1);
-							} else if (pid > 0) {
-								int status;
-								waitpid(pid, &status, 0);
-							} else {
-								perror("fork");
-							}
-							free(resolved);
-						} else {
-							fprintf(stderr, "%s: command not found\n", tokens[0]);
+						exit(0);
+					}
+				} else if (strcmp(tokens[0], "cd") == 0) {
+					builtin_cd(tokens, token_count);
+				} else if (strcmp(tokens[0], "path") == 0) {
+					builtin_path(tokens, token_count);
+				} else if (strcmp(tokens[0], "pwd") == 0) {
+					builtin_pwd();
+				} else if (strcmp(tokens[0], "clear") == 0) {
+					builtin_clear();
+				} else if (strcmp(tokens[0], "export") == 0) {
+					builtin_export(tokens, token_count);
+				} else if (strcmp(tokens[0], "unset") == 0) {
+					builtin_unset(tokens, token_count);
+				} else if (strcmp(tokens[0], "alias") == 0) {
+					builtin_alias();
+				} else if (strcmp(tokens[0], "unalias") == 0) {
+					builtin_unalias();
+				} else if (strcmp(tokens[0], "type") == 0) {
+					builtin_type();
+				} else if (strcmp(tokens[0], "help") == 0) {
+					builtin_help();
+				} else {
+					// Redirection support
+					int redirect_idx = -1;
+					for (int i = 0; i < token_count; i++) {
+						if (strcmp(tokens[i], ">") == 0) {
+							redirect_idx = i;
+							break;
 						}
 					}
+					char *outfile = NULL;
+					if (redirect_idx != -1) {
+						if (redirect_idx != token_count - 2) {
+							print_error();
+							free(line);
+							continue;
+						}
+						outfile = tokens[redirect_idx + 1];
+						tokens[redirect_idx] = NULL;
+					}
+					char *resolved = resolve_path(tokens[0]);
+					if (resolved) {
+						pid_t pid = fork();
+						if (pid == 0) {
+							if (outfile) {
+								int fd = open(outfile, O_CREAT|O_TRUNC|O_WRONLY, 0666);
+								if (fd < 0) {
+									print_error();
+									_exit(1);
+								}
+								dup2(fd, STDOUT_FILENO);
+								dup2(fd, STDERR_FILENO);
+								close(fd);
+							}
+							execv(resolved, tokens);
+							print_error();
+							_exit(1);
+						} else if (pid > 0) {
+							int status;
+							waitpid(pid, &status, 0);
+						} else {
+							print_error();
+						}
+						free(resolved);
+					} else {
+						print_error();
+					}
 				}
-				free(line);
+			}
+			free(line);
 		}
 		fclose(file);
 	}
