@@ -1,0 +1,12 @@
+README.md
+output.txt
+test-witsshell.sh
+test_7_err.txt
+test_7_out.txt
+test_path.in
+test_simple.in
+tester
+tests
+tests-out
+witsshell
+witsshell.c

@@ -14,7 +14,7 @@
 #define MAX_TOKENS 100
 #define MAX_PATH_LEN 1024
 
-// Shell-maintained path list (initially /bin only)
+
 char *shell_paths[100] = { "/bin", NULL };
 int shell_paths_count = 1;
 
@@ -24,7 +24,7 @@ void print_error() {
 }
 
 
-// Built-in: exit
+
 void builtin_exit(char **tokens, int token_count) {
 	if (token_count != 1) {
 		print_error();
@@ -33,7 +33,7 @@ void builtin_exit(char **tokens, int token_count) {
 	exit(0);
 }
 
-// Built-in: cd <dir>
+
 void builtin_cd(char **tokens, int token_count) {
 	if (token_count != 2) {
 		print_error();
@@ -44,19 +44,17 @@ void builtin_cd(char **tokens, int token_count) {
 	}
 }
 
-// Built-in: path [dir1 dir2 ...]
+
 void builtin_path(char **tokens, int token_count) {
-	// Clear current path list
 	for (int i = 0; i < shell_paths_count; i++) shell_paths[i] = NULL;
 	shell_paths_count = 0;
-	// Add new paths
 	for (int i = 1; i < token_count; i++) {
 		shell_paths[shell_paths_count++] = strdup(tokens[i]);
 	}
 	shell_paths[shell_paths_count] = NULL;
 }
 
-// Stubs for other built-in commands (Linux shell built-ins)
+
 void builtin_pwd() { char cwd[1024]; if (getcwd(cwd, sizeof(cwd))) printf("%s\n", cwd); else perror("pwd"); }
 void builtin_clear() { printf("\033[H\033[J"); }
 void builtin_export(char **tokens, int token_count) { if (token_count == 2) putenv(tokens[1]); else print_error(); }
@@ -66,7 +64,46 @@ void builtin_unalias() { printf("unalias: not implemented\n"); }
 void builtin_type() { printf("type: not implemented\n"); }
 void builtin_help() { printf("help: not implemented\n"); }
 
-// Helper: Search for executable in shell-maintained PATHS
+
+int tokenize_command(char *input, char **tokens) {
+    int token_count = 0;
+    char *p = input;
+    char current_token[1024];
+    int pos = 0;
+    
+    while (*p) {
+        if (*p == ' ' || *p == '\t' || *p == '\n') {
+            if (pos > 0) {
+                current_token[pos] = '\0';
+                tokens[token_count++] = strdup(current_token);
+                pos = 0;
+            }
+            while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+        } else if (*p == '>') {
+            if (pos > 0) {
+                current_token[pos] = '\0';
+                tokens[token_count++] = strdup(current_token);
+                pos = 0;
+            }
+
+            tokens[token_count++] = strdup(">");
+            p++;
+        } else {
+            current_token[pos++] = *p++;
+        }
+    }
+    
+
+    if (pos > 0) {
+        current_token[pos] = '\0';
+        tokens[token_count++] = strdup(current_token);
+    }
+    
+    tokens[token_count] = NULL;
+    return token_count;
+}
+
+
 
 
 
@@ -132,22 +169,22 @@ int main(int MainArgc, char *MainArgv[]){
 					while (end > cmd && (*end == ' ' || *end == '\t' || *end == '\n')) *end-- = '\0';
 					if (*cmd == '\0') { cmd = strtok_r(NULL, "&", &saveptr); continue; }
 
-					char *line = strdup(cmd);
-					char *token;
 					char *tokens[MAX_TOKENS];
-					int token_count = 0;
-					while ((token = strsep(&line, " \t\n")) != NULL) {
-						if (*token == '\0') continue;
-						tokens[token_count++] = token;
-					}
+					int token_count = tokenize_command(cmd, tokens);
 					tokens[token_count] = NULL;
 
+					if (token_count == 0) {
+						print_error();
+						cmd = strtok_r(NULL, "&", &saveptr);
+						continue;
+					}
 					if (token_count > 0) {
 						// Built-in command check (only run in main process, not parallelized)
 						if (strcmp(tokens[0], "exit") == 0) {
 							builtin_exit(tokens, token_count);
 							if (token_count == 1) {
-								free(line);
+								// Free allocated tokens
+								for (int i = 0; i < token_count; i++) free(tokens[i]);
 								free(input_line);
 								free(input);
 								exit(0);
@@ -173,7 +210,6 @@ int main(int MainArgc, char *MainArgv[]){
 						} else if (strcmp(tokens[0], "help") == 0) {
 							builtin_help();
 						} else {
-							// Redirection support
 							int redirect_idx = -1;
 							for (int i = 0; i < token_count; i++) {
 								if (strcmp(tokens[i], ">") == 0) {
@@ -183,9 +219,9 @@ int main(int MainArgc, char *MainArgv[]){
 							}
 							char *outfile = NULL;
 							if (redirect_idx != -1) {
-								if (redirect_idx != token_count - 2) {
+								if (redirect_idx == 0 || redirect_idx != token_count - 2) {
 									print_error();
-									free(line);
+									for (int i = 0; i < token_count; i++) free(tokens[i]);
 									cmd = strtok_r(NULL, "&", &saveptr);
 									continue;
 								}
@@ -219,11 +255,12 @@ int main(int MainArgc, char *MainArgv[]){
 								print_error();
 							}
 						}
+						for (int i = 0; i < token_count; i++) {
+							free(tokens[i]);
+						}
 					}
-					free(line);
 					cmd = strtok_r(NULL, "&", &saveptr);
 				}
-				// Wait for all children
 				for (int i = 0; i < pid_count; i++) {
 					waitpid(pids[i], NULL, 0);
 				}
@@ -240,22 +277,23 @@ int main(int MainArgc, char *MainArgv[]){
 			exit(1);
 		}
 		while ((read = getline(&input, &len, file)) != -1) {
-			char *line = strdup(input);
-			char *token;
-			char *tokens[MAX_TOKENS];
-			int token_count = 0;
-			while ((token = strsep(&line, " \t\n")) != NULL) {
-				if (*token == '\0') continue;
-				tokens[token_count++] = token;
+			// Remove trailing newline if present
+			if (input[strlen(input) - 1] == '\n') {
+				input[strlen(input) - 1] = '\0';
 			}
-			tokens[token_count] = NULL;
+			
+			char *tokens[MAX_TOKENS];
+			int token_count = tokenize_command(input, tokens);
 
+			if (token_count == 0) {
+				print_error();
+				continue;
+			}
 			if (token_count > 0) {
-				// Built-in command check
 				if (strcmp(tokens[0], "exit") == 0) {
 					builtin_exit(tokens, token_count);
 					if (token_count == 1) {
-						free(line);
+						for (int i = 0; i < token_count; i++) free(tokens[i]);
 						free(input);
 						exit(0);
 					}
@@ -280,7 +318,6 @@ int main(int MainArgc, char *MainArgv[]){
 				} else if (strcmp(tokens[0], "help") == 0) {
 					builtin_help();
 				} else {
-					// Redirection support
 					int redirect_idx = -1;
 					for (int i = 0; i < token_count; i++) {
 						if (strcmp(tokens[i], ">") == 0) {
@@ -290,9 +327,9 @@ int main(int MainArgc, char *MainArgv[]){
 					}
 					char *outfile = NULL;
 					if (redirect_idx != -1) {
-						if (redirect_idx != token_count - 2) {
+						if (redirect_idx == 0 || redirect_idx != token_count - 2) {
 							print_error();
-							free(line);
+							for (int i = 0; i < token_count; i++) free(tokens[i]);
 							continue;
 						}
 						outfile = tokens[redirect_idx + 1];
@@ -327,7 +364,9 @@ int main(int MainArgc, char *MainArgv[]){
 					}
 				}
 			}
-			free(line);
+			for (int i = 0; i < token_count; i++) {
+				free(tokens[i]);
+			}
 		}
 		fclose(file);
 	}
