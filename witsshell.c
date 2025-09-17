@@ -109,10 +109,9 @@ int tokenize_command(char *input, char **tokens) {
 
 
 
-// Helper: Search for executable in shell-maintained PATHS
+
 char *resolve_path(const char *command) {
 	if (strchr(command, '/')) {
-		// Command contains a slash, treat as path
 		if (access(command, X_OK) == 0) {
 			return strdup(command);
 		} else {
@@ -135,8 +134,8 @@ void echo(char *input){
 
 int main(int MainArgc, char *MainArgv[]){
 	char *input = NULL;
-	size_t len = 0; // Buffer size
-	ssize_t read;  // Number of characters read
+	size_t len = 0; 
+	ssize_t read;  
 
 	if (MainArgc != 1 && MainArgc != 2) {
 		print_error();
@@ -149,10 +148,11 @@ int main(int MainArgc, char *MainArgv[]){
 			print_error();
 			exit(1);
 		}
-		fclose(file); // We'll reopen it below as in the original code
+		fclose(file); 
 	}
 
 	if (MainArgc == 1) {
+		// Interactive mode
 		printf("witsshell> ");
 		while (true) {
 			read = getline(&input, &len, stdin);
@@ -163,7 +163,6 @@ int main(int MainArgc, char *MainArgv[]){
 				pid_t pids[100];
 				int pid_count = 0;
 				while (cmd) {
-					// Remove leading/trailing whitespace
 					while (*cmd == ' ' || *cmd == '\t' || *cmd == '\n') cmd++;
 					char *end = cmd + strlen(cmd) - 1;
 					while (end > cmd && (*end == ' ' || *end == '\t' || *end == '\n')) *end-- = '\0';
@@ -173,17 +172,10 @@ int main(int MainArgc, char *MainArgv[]){
 					int token_count = tokenize_command(cmd, tokens);
 					tokens[token_count] = NULL;
 
-					if (token_count == 0) {
-						print_error();
-						cmd = strtok_r(NULL, "&", &saveptr);
-						continue;
-					}
 					if (token_count > 0) {
-						// Built-in command check (only run in main process, not parallelized)
 						if (strcmp(tokens[0], "exit") == 0) {
 							builtin_exit(tokens, token_count);
 							if (token_count == 1) {
-								// Free allocated tokens
 								for (int i = 0; i < token_count; i++) free(tokens[i]);
 								free(input_line);
 								free(input);
@@ -277,7 +269,6 @@ int main(int MainArgc, char *MainArgv[]){
 			exit(1);
 		}
 		while ((read = getline(&input, &len, file)) != -1) {
-			// Remove trailing newline if present
 			if (input[strlen(input) - 1] == '\n') {
 				input[strlen(input) - 1] = '\0';
 			}
@@ -285,10 +276,6 @@ int main(int MainArgc, char *MainArgv[]){
 			char *tokens[MAX_TOKENS];
 			int token_count = tokenize_command(input, tokens);
 
-			if (token_count == 0) {
-				print_error();
-				continue;
-			}
 			if (token_count > 0) {
 				if (strcmp(tokens[0], "exit") == 0) {
 					builtin_exit(tokens, token_count);
